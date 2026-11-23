@@ -29,4 +29,9 @@
     <allow pkg="java" />
     <allow pkg="scala.jdk.javaapi" />
     <allow pkg="javax.security" />
+    <allow pkg="org.testcontainers" />
+    <allow pkg="eu.rekawek.toxiproxy" />
+    <allow pkg="com.github.dockerjava" />
+    <!-- the verifiable clients report their events as JSON lines -->
+    <allow pkg="com.fasterxml.jackson" />
 </import-control>

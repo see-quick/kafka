@@ -170,22 +170,6 @@ allprojects {
     mavenCentral()
   }
 
-  dependencyUpdates {
-    revision="release"
-    resolutionStrategy {
-      componentSelection { rules ->
-        rules.all { ComponentSelection selection ->
-          boolean rejected = ['snap', 'alpha', 'beta', 'rc', 'cr', 'm'].any { qualifier ->
-            selection.candidate.version ==~ /(?i).*[.-]${qualifier}[.\d-]*/
-          }
-          if (rejected) {
-            selection.reject('Release candidate')
-          }
-        }
-      }
-    }
-  }
-
   configurations.all {
     // zinc is the Scala incremental compiler, it has a configuration for its own dependencies
     // that are unrelated to the project dependencies, we should not change them
@@ -686,7 +670,7 @@ subprojects {
     exclude testsToExclude
 
     useJUnitPlatform {
-      excludeTags "integration"
+      excludeTags "integration", "system"
       includeEngines 'junit-jupiter'
     }
 
@@ -1769,7 +1753,11 @@ project(':test-common:test-common-runtime') {
     implementation libs.junitJupiter
     implementation libs.jacksonDataformatYaml
     implementation libs.slf4jApi
+    implementation libs.testcontainers
+    implementation libs.testcontainersToxiproxy
     implementation testFixtures(project(':clients'))
+    // TestSslUtils' certificate builder is BouncyCastle-typed; needed to compile ContainerSslManager.
+    implementation libs.bcpkix
 
     testImplementation testFixtures(project(':clients'))
     testImplementation libs.junitJupiter
@@ -1781,6 +1769,330 @@ project(':test-common:test-common-runtime') {
 
   checkstyle {
     configProperties = checkstyleConfigProperties("import-control-test-common-runtime.xml")
+  }
+
+  javadoc {
+    enabled = false
+  }
+}
+
+project(':systemtests') {
+  base {
+    archivesName = "kafka-systemtests"
+  }
+
+  // org.apache.kafka.test.TestUtils.tempDirectory() for the Streams apps in containers, instead of
+  // the release's clients test jar; see the class for why. Its own source set and jar so it never
+  // meets the real TestUtils on the test classpath.
+  sourceSets {
+    streamsAppShim
+  }
+
+  // The shim lives in org.apache.kafka.test, which the root import control covers.
+  tasks.named('checkstyleStreamsAppShim') {
+    configProperties = checkstyleConfigProperties("import-control.xml")
+  }
+
+  // The 4.3 Streams test jar, for StreamsSmokeST's pre-KIP-1331 client on a 4.3 image. Test tooling
+  // from Maven Central, resolved only when the systemTest task runs.
+  configurations {
+    streamsTestJar43
+  }
+  dependencies {
+    streamsTestJar43("org.apache.kafka:kafka-streams:4.3.0:test") {
+      transitive = false
+    }
+  }
+
+  task streamsAppShimJar(type: Jar) {
+    archiveClassifier = 'streams-app-shim'
+    from sourceSets.streamsAppShim.output
+  }
+
+  dependencies {
+    implementation project(':clients')
+    implementation project(':test-common:test-common-internal-api')
+    implementation project(':test-common:test-common-runtime')
+
+    testImplementation project(':clients')
+    testImplementation testFixtures(project(':clients'))
+    testImplementation project(':test-common:test-common-internal-api')
+    testImplementation project(':test-common:test-common-runtime')
+    // MetadataVersion, for feature gates that ask the broker what it has finalized.
+    testImplementation project(':server-common')
+    // The Connect REST client of the Connect system tests.
+    testImplementation libs.jacksonDatabind
+    testImplementation libs.junitJupiter
+    testImplementation libs.testcontainers
+    testImplementation libs.slf4jApi
+    testImplementation libs.bcpkix
+    testImplementation testLog4j2Libs
+
+    testRuntimeOnly runtimeTestLibs
+  }
+
+  test {
+    enabled = false
+  }
+
+  task systemTest(type: Test, dependsOn: compileTestJava) {
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+
+    // Streams system tests run their apps (e.g. org.apache.kafka.streams.tests.BrokerCompatibilityTest,
+    // as ducktape does) from Kafka's Streams test jar, which no distribution ships, on top of the
+    // Streams library of the image they run on. By default that is this checkout's (the Streams test
+    // and test-fixtures jars), which matches an image built from this checkout. Against an image of
+    // another build, pass that build's own test jar, so app and library come from the same release,
+    // as in ducktape:
+    //          -PkafkaSystemTestsStreamsTestJar=/path/to/kafka-streams-4.3.1-test.jar
+    // Several jars can be given comma-separated. The streamsAppShim jar always goes on top, for the
+    // one TestUtils method the apps use (see org.apache.kafka.test.TestUtils in src/streamsAppShim).
+    dependsOn streamsAppShimJar
+    def streamsAppShim = streamsAppShimJar.archiveFile.get().asFile.absolutePath
+    // StreamsUpgradeST's processors of older releases run that release's StreamsUpgradeTest from this
+    // checkout's streams/upgrade-system-tests-<XY> modules (built against that release's Streams),
+    // as ducktape does. Discovered from the project tree, so a new release's module is picked up
+    // with the module itself; from 3.7, the oldest release the suite has images for
+    // (KafkaVersions.LATEST_3_7). The 0.x modules have four-digit names and are skipped by the match.
+    def streamsUpgradeModules = project(':streams').subprojects*.name
+      .findAll { it ==~ /upgrade-system-tests-\d\d/ }
+      .collect { it - 'upgrade-system-tests-' }
+      .findAll { it.toInteger() >= 37 }
+      .sort()
+    streamsUpgradeModules.each { dependsOn ":streams:upgrade-system-tests-${it}:testJar" }
+    systemProperty 'kafka.systemtests.streams.upgrade.jars', streamsUpgradeModules.collect { module ->
+      def jar = project(":streams:upgrade-system-tests-${module}").layout.buildDirectory
+        .file("libs/kafka-streams-upgrade-system-tests-${module}-${version}-test.jar").get().asFile.absolutePath
+      "${module[0]}.${module.substring(1)}=${jar}"
+    }.join(',')
+    doFirst {
+      systemProperty 'kafka.systemtests.streams.test.jar.4.3', [configurations.streamsTestJar43.singleFile.absolutePath, streamsAppShim].join(',')
+    }
+    if (project.hasProperty('kafkaSystemTestsStreamsTestJar')) {
+      def streamsTestJars = kafkaSystemTestsStreamsTestJar.split(',')*.trim().findAll { it }.collect { file(it) }
+      def missing = streamsTestJars.findAll { !it.isFile() }
+      if (!streamsTestJars || missing) {
+        throw new GradleException("-PkafkaSystemTestsStreamsTestJar=${kafkaSystemTestsStreamsTestJar}: not a file: ${missing ?: streamsTestJars}")
+      }
+      systemProperty 'kafka.systemtests.streams.test.jar', (streamsTestJars*.absolutePath + streamsAppShim).join(',')
+    } else {
+      dependsOn ':streams:testJar', ':streams:testFixturesJar'
+      def streamsTestJars = [
+        project(':streams').layout.buildDirectory.file("libs/kafka-streams-${version}-test.jar"),
+        project(':streams').layout.buildDirectory.file("libs/kafka-streams-${version}-test-fixtures.jar")
+      ]
+      systemProperty 'kafka.systemtests.streams.test.jar', (streamsTestJars.collect { it.get().asFile.absolutePath } + streamsAppShim).join(',')
+    }
+
+    // Connect workers load ducktape's test connectors (MockSourceConnector, VerifiableSourceConnector,
+    // ...) from the :connect:test-plugins jar. By default this checkout's, which matches an image built
+    // from this checkout; against an image of another release pass that release's own jar (Maven
+    // Central publishes it as org.apache.kafka:connect-test-plugins):
+    //          -PkafkaSystemTestsConnectTestPluginsJar=/path/to/connect-test-plugins-4.3.1.jar
+    if (project.hasProperty('kafkaSystemTestsConnectTestPluginsJar')) {
+      File connectTestPluginsJar = file(kafkaSystemTestsConnectTestPluginsJar)
+      if (!connectTestPluginsJar.isFile()) {
+        throw new GradleException("-PkafkaSystemTestsConnectTestPluginsJar=${kafkaSystemTestsConnectTestPluginsJar} is not a file")
+      }
+      systemProperty 'kafka.systemtests.connect.test.plugins.jar', connectTestPluginsJar.absolutePath
+    } else {
+      dependsOn ':connect:test-plugins:jar'
+      def connectTestPluginsJar = project(':connect:test-plugins').layout.buildDirectory.file("libs/connect-test-plugins-${version}.jar")
+      systemProperty 'kafka.systemtests.connect.test.plugins.jar', connectTestPluginsJar.get().asFile.absolutePath
+    }
+
+    // @ClusterSystemTest(tieredStorage = true) runs the brokers with Kafka's LocalTieredStorage test
+    // plugin, from this checkout's storage test fixtures jar, as ducktape's tiered storage tests do.
+    dependsOn ':storage:testFixturesJar'
+    def storageTestFixturesJar = project(':storage').layout.buildDirectory.file("libs/kafka-storage-${version}-test-fixtures.jar")
+    systemProperty 'kafka.systemtests.storage.test.fixtures.jar', storageTestFixturesJar.get().asFile.absolutePath
+
+    // Subsets by package: -PkafkaSystemTestsProfiles=connect,client runs everything under
+    // org.apache.kafka.systemtests.connect and .client. A profile is a package, so a new test joins
+    // one by where it lives; an unknown name fails here with the list. Combines with --tests.
+    if (project.hasProperty('kafkaSystemTestsProfiles')) {
+      def testRoot = file('src/test/java/org/apache/kafka/systemtests')
+      def available = testRoot.listFiles().findAll { it.isDirectory() && it.name != 'utils' }*.name.sort()
+      def profiles = kafkaSystemTestsProfiles.split(',')*.trim().findAll { it }
+      def unknown = profiles - available
+      if (!profiles || unknown) {
+        throw new GradleException("Unknown kafkaSystemTestsProfiles ${unknown ?: profiles}; available: ${available.join(', ')}")
+      }
+      filter {
+        profiles.each { includeTestsMatching "org.apache.kafka.systemtests.${it}.*" }
+      }
+      logger.lifecycle("System test profiles: ${profiles.join(', ')}")
+    }
+
+    // Test JVMs running at once, each with its own clusters: -PkafkaSystemTestsForks=3. Clusters are
+    // isolated (own network, labelled containers and volumes); forks rather than threads because the
+    // Kerberos setup sets java.security.krb5.conf for the whole JVM. Size it to the container runtime:
+    // a cluster is 4 to 7 containers.
+    maxParallelForks = project.hasProperty('kafkaSystemTestsForks') ? kafkaSystemTestsForks.toInteger() : 1
+    // Peak memory per cluster, its containers and the test JVM heap, logged and written to
+    // build/reports/systemtest-memory/ when each cluster stops: -PkafkaSystemTestsMemoryProbe=true.
+    // For sizing kafkaSystemTestsForks; off by default.
+    if (project.hasProperty('kafkaSystemTestsMemoryProbe')) {
+      systemProperty 'kafka.systemtests.memory.probe', kafkaSystemTestsMemoryProbe
+    }
+    ignoreFailures = userIgnoreFailures
+
+    maxHeapSize = defaultMaxHeapSize
+    jvmArgs = defaultJvmArgs
+
+    testLogging {
+      events "passed", "skipped", "failed"
+      showStandardStreams = userShowStandardStreams ?: false
+      exceptionFormat 'full'
+      displayGranularity = 0
+    }
+
+    // A failure can be hours up a suite's log, and Gradle's closing line only counts them.
+    def failedTests = []
+    afterTest { TestDescriptor td, TestResult tr ->
+      if (tr.resultType == TestResult.ResultType.FAILURE) {
+        failedTests << "${td.className}.${td.name}".toString()
+      }
+    }
+    afterSuite { TestDescriptor suite, TestResult tr ->
+      if (suite.parent == null && !failedTests.isEmpty()) {
+        logger.lifecycle("\n${failedTests.size()} failed:\n" + failedTests.collect { "  ${it}" }.join("\n"))
+      }
+    }
+
+    // Opt-in only: real-FIPS tests (@Tag("fips")) require the host itself to be running in FIPS
+    // mode (checked at runtime by the @FipsEnabled condition; there is no simulation), so they're
+    // excluded from the default run and only collected when explicitly requested.
+    // Usage, on a genuinely FIPS-mode host: ./gradlew :systemtests:systemTest \
+    //          -PkafkaSystemtestsFips=true -PkafkaSystemTestsImage=kafka-systemtest:local
+    def fipsEnabled = project.hasProperty('kafkaSystemtestsFips') && kafkaSystemtestsFips.toBoolean()
+
+    // Selects the container image for every container-based system test, collapsing per-test image
+    // matrices onto one image. Cross-version tests opt out via
+    // @ClusterSystemTest(respectImageOverride = false). Defaults to apache/kafka:latest.
+    if (project.hasProperty('kafkaSystemTestsImage')) {
+      systemProperty 'kafka.systemtests.image', kafkaSystemTestsImage
+    } else if (fipsEnabled) {
+      // apache/kafka:latest is a Temurin/Alpine image that will not pick up the host's FIPS
+      // providers, so the FIPS tier would pass without proving anything. Fail rather than lie.
+      throw new GradleException('-PkafkaSystemtestsFips=true requires -PkafkaSystemTestsImage=<image> ' +
+          'pointing at a FIPS-capable image (e.g. one built by buildSystemTestImage with a FIPS-capable -PsystemTestBaseImage)')
+    }
+
+    // Our own images for the older releases cross-version and upgrade tests start from, one per
+    // version, instead of apache/kafka:<version> from Docker Hub:
+    //          -PkafkaSystemTestsImages=4.2.1=<image>,4.3.1=<image>
+    if (project.hasProperty('kafkaSystemTestsImages')) {
+      systemProperty 'kafka.systemtests.images', kafkaSystemTestsImages
+    }
+
+    // Runs the test-side Java clients (producer, consumer, admin) from a Kafka distribution's
+    // libs/ directory instead of this checkout's :clients module, so a release's clients can be tested
+    // against its own broker rather than a snapshot of the checkout:
+    //          -PkafkaSystemTestsClientLibs=/path/to/kafka_2.13-4.3.1/libs
+    // Only this task's runtime classpath changes; the tests still compile against the checkout.
+    // kafka-clients and each of its runtime dependencies (zstd, lz4, snappy, ...) that the libs/
+    // directory carries are swapped for the copy there, matched by artifact name, so the clients
+    // run with the dependency versions they shipped with. Everything else stays from the checkout:
+    // :core and the test-common runtime behind the in-JVM tooling, and the clients test fixtures
+    // (the TLS helpers), which are test code rather than product.
+    if (project.hasProperty('kafkaSystemTestsClientLibs')) {
+      def clientLibsDir = file(kafkaSystemTestsClientLibs)
+      if (!clientLibsDir.isDirectory()) {
+        throw new GradleException("-PkafkaSystemTestsClientLibs=${kafkaSystemTestsClientLibs} is not a directory")
+      }
+      // Artifact name of a jar: everything before the version, i.e. before the first "-<digit>".
+      // Covers Maven names (zstd-jni-1.5.6-4.jar) and rebuilt ones with a suffix after the version
+      // (zstd-jni-1.5.6.10-custom-00001.jar) alike.
+      def artifactName = { File jar -> jar.name.replaceFirst(/-\d.*\.jar$/, '') }
+      def isPlainJar = { File f -> f.name.endsWith('.jar') && !(f.name ==~ /.*-(test-fixtures|test|sources|javadoc)\.jar$/) }
+      doFirst {
+        // Resolved at execution time: this reads another project's configuration.
+        def swappable = ['kafka-clients'] as Set
+        swappable.addAll(project(':clients').configurations.runtimeClasspath.files.findAll(isPlainJar).collect(artifactName))
+        def replacements = clientLibsDir.listFiles().findAll(isPlainJar).groupBy(artifactName).findAll { swappable.contains(it.key) }
+        if (!replacements.containsKey('kafka-clients')) {
+          throw new GradleException("${clientLibsDir} carries no kafka-clients-*.jar, it is not the libs directory of a Kafka distribution")
+        }
+        replacements.each { name, jars ->
+          if (jars.size() > 1) {
+            throw new GradleException("${clientLibsDir} carries more than one ${name} jar: ${jars*.name}")
+          }
+        }
+
+        def current = classpath.files
+        def dropped = current.findAll { isPlainJar(it) && replacements.containsKey(artifactName(it)) }
+        classpath = files(replacements.values().flatten()) + files(current - dropped)
+
+        logger.lifecycle("systemTest: Java clients from ${clientLibsDir}")
+        replacements.each { name, jars ->
+          def was = dropped.findAll { artifactName(it) == name }*.name
+          logger.lifecycle("  ${jars[0].name} replaces ${was ? was.join(', ') : 'nothing on the classpath'}")
+        }
+        def kept = swappable - replacements.keySet()
+        if (kept) {
+          logger.lifecycle("  kept from the checkout, not in ${clientLibsDir.name}/: ${kept.sort().join(', ')}")
+        }
+        systemProperty 'kafka.systemtests.client.libs', clientLibsDir.absolutePath
+      }
+    }
+
+    useJUnitPlatform {
+      includeTags "system"
+      if (!fipsEnabled) {
+        excludeTags "fips"
+      }
+      includeEngines 'junit-jupiter'
+    }
+
+    develocity {
+      testRetry {
+        maxRetries = userMaxTestRetries
+        maxFailures = userMaxTestRetryFailures
+      }
+    }
+  }
+
+  // Opt-in only: builds a local Kafka Docker image from this checkout for use with
+  // systemTest -PkafkaSystemTestsImage=<name:tag>. Not part of build/check.
+  // Usage: ./gradlew :systemtests:buildSystemTestImage \
+  //          -PsystemTestImage=kafka-systemtest:local
+  // -PsystemTestBaseImage replaces the Dockerfile's default Alpine base to pick the distribution and
+  // JDK. It must meet the requirements in docker/README.md ("Using a different base image"); a
+  // minimal JDK runtime image, for instance, may need `hostname` installed on top first.
+  // -PsystemTestPlatform pins the architecture, e.g. -PsystemTestPlatform=linux/arm64. Most base
+  // images are multi-arch, so without it the build follows the container runtime's default and can
+  // end up emulated, which is slow enough to trip container startup timeouts.
+  task buildSystemTestImage(type: Exec) {
+    group = 'Docker'
+    description = 'Builds a local Kafka Docker image from this checkout\'s releaseTarGz'
+    dependsOn ':core:releaseTarGz'
+
+    doFirst {
+      String image = project.hasProperty('systemTestImage') ? systemTestImage : 'kafka-systemtest:local'
+      List<String> parts = image.tokenize(':')
+      String imageName = parts[0]
+      String imageTag = parts.size() > 1 ? parts[1] : 'latest'
+      File kafkaArchive = project(':core').tasks.releaseTarGz.archiveFile.get().asFile
+
+      List<String> args = ['python3', 'docker_build_test.py', imageName,
+          '--image-tag', imageTag, '--image-type', 'jvm', '--build',
+          '--kafka-archive', kafkaArchive.absolutePath]
+      if (project.hasProperty('systemTestBaseImage')) {
+        args += ['--base-image', systemTestBaseImage]
+      }
+      if (project.hasProperty('systemTestPlatform')) {
+        args += ['--platform', systemTestPlatform]
+      }
+
+      workingDir "$rootDir/docker"
+      commandLine args
+    }
+  }
+
+  checkstyle {
+    configProperties = checkstyleConfigProperties("import-control-systemtests.xml")
   }
 
   javadoc {

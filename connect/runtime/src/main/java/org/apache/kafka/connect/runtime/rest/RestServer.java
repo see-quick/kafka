@@ -210,7 +210,6 @@ public abstract class RestServer {
         statsHandler.setHandler(handlers);
         jettyServer.setHandler(statsHandler);
         jettyServer.setStopTimeout(GRACEFUL_SHUTDOWN_TIMEOUT_MS);
-        jettyServer.setStopAtShutdown(true);
 
         try {
             jettyServer.start();

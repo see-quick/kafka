@@ -17,28 +17,53 @@
 KAFKA_CLUSTER_ID="$(opt/kafka/bin/kafka-storage.sh random-uuid)"
 TOPIC="test-topic"
 
-KAFKA_JVM_PERFORMANCE_OPTS="-XX:ArchiveClassesAtExit=storage.jsa" opt/kafka/bin/kafka-storage.sh format --standalone -t $KAFKA_CLUSTER_ID -c opt/kafka/config/server.properties
+# Before 4.0 (KAFKA-18229) the KRaft sample config lived under config/kraft/ with a static
+# quorum, and 3.7/3.8 have no `format --standalone`, so format those archives as they did.
+CONFIG=opt/kafka/config/server.properties
+FORMAT_ARGS="--standalone"
+if [ -f opt/kafka/config/kraft/server.properties ]; then
+    CONFIG=opt/kafka/config/kraft/server.properties
+    FORMAT_ARGS=""
+fi
 
-KAFKA_JVM_PERFORMANCE_OPTS="-XX:ArchiveClassesAtExit=kafka.jsa" opt/kafka/bin/kafka-server-start.sh opt/kafka/config/server.properties &
+# -Xlog:cds*=error: the archive dump otherwise reports every class it skips as a warning
+# (hundreds of lines per build), which says nothing about the image.
+KAFKA_JVM_PERFORMANCE_OPTS="-XX:ArchiveClassesAtExit=storage.jsa -Xlog:cds*=error" opt/kafka/bin/kafka-storage.sh format $FORMAT_ARGS -t $KAFKA_CLUSTER_ID -c $CONFIG
+
+# The server and the clients log to files: a build log otherwise carries a full broker start
+# and the clients' connection warnings while it boots, hundreds of lines that say nothing about
+# the image. They are printed when a step fails.
+SERVER_LOG=/tmp/jsa-server.log
+CLIENT_LOG=/tmp/jsa-client.log
+KAFKA_JVM_PERFORMANCE_OPTS="-XX:ArchiveClassesAtExit=kafka.jsa -Xlog:cds*=error" opt/kafka/bin/kafka-server-start.sh $CONFIG > $SERVER_LOG 2>&1 &
 KAFKA_PID=$!
+
+fail() {
+    echo "$1"
+    echo "--- client output ---"
+    cat $CLIENT_LOG
+    echo "--- server output ---"
+    cat $SERVER_LOG
+    exit 1
+}
 
 check_timeout() {
     if [ $TIMEOUT -eq 0 ]; then
-        echo "Server startup timed out"
-        exit 1
+        fail "Server startup timed out"
     fi
     echo "Check will timeout in $(( TIMEOUT-- )) seconds"
     sleep 1
 }
 
-opt/kafka/bin/kafka-topics.sh --create --topic $TOPIC --bootstrap-server localhost:9092
-[ $? -eq 0 ] || exit 1
+opt/kafka/bin/kafka-topics.sh --create --topic $TOPIC --bootstrap-server localhost:9092 > $CLIENT_LOG 2>&1 \
+    || fail "Creating $TOPIC failed"
 
-echo "test" | opt/kafka/bin/kafka-console-producer.sh --topic $TOPIC --bootstrap-server localhost:9092
-[ $? -eq 0 ] || exit 1
+echo "test" | opt/kafka/bin/kafka-console-producer.sh --topic $TOPIC --bootstrap-server localhost:9092 >> $CLIENT_LOG 2>&1 \
+    || fail "Producing to $TOPIC failed"
 
-opt/kafka/bin/kafka-console-consumer.sh --topic $TOPIC --from-beginning --bootstrap-server localhost:9092 --max-messages 1 --timeout-ms 20000
-[ $? -eq 0 ] || exit 1
+opt/kafka/bin/kafka-console-consumer.sh --topic $TOPIC --from-beginning --bootstrap-server localhost:9092 --max-messages 1 --timeout-ms 20000 >> $CLIENT_LOG 2>&1 \
+    || fail "Consuming from $TOPIC failed"
+echo "Produced and consumed a record on $TOPIC"
 
 kill -TERM $KAFKA_PID
 wait $KAFKA_PID

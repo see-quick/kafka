@@ -139,6 +139,22 @@ python docker_build_test.py kafka/test --image-tag=3.6.0 --image-type=jvm --base
 python docker_build_test.py kafka/test --image-tag=local-build --image-type=<jvm/native> --kafka-archive=</absolute/path/to/core/build/distributions/kafka_2.13-4.1.0-SNAPSHOT.tgz>
 ```
 
+Using a different base image
+----------------------------
+
+The `jvm` image builds on Eclipse Temurin (Alpine) by default. `--base-image` swaps that for any image that provides:
+
+- `java` on `PATH`, which also sets the Java version of the Kafka image
+- `bash`, `hostname`, `tar` and `gzip`, to unpack the Kafka archive
+- `useradd` or `adduser`, to create the `appuser` the image runs as
+- `wget` and `gpg`, only when building with `--kafka-url`
+
+The Dockerfile installs packages only on Alpine-based images (with `apk`). On any other base image it installs nothing, checks for all of these but the user tool (plus `wget` and `gpg` with `--kafka-url`) and stops with an error if one is missing, so install anything missing yourself with the distribution's package manager, in a base image of your own built `FROM` the one you want. Eclipse Temurin's Ubuntu-based image, for example, already provides all of them:
+```
+python docker_build_test.py kafka/test --image-tag=ubuntu --image-type=jvm --base-image=eclipse-temurin:21-jre --kafka-archive=</absolute/path/to/kafka.tgz>
+```
+`ps` (from `procps`) is not needed to build or run the image, but `kafka-server-stop.sh` uses it. `libstdc++`, which the Alpine build installs, is not needed by a broker either, but RocksDB needs it to run a Streams application on the image.
+
 Creating a Release Candidate
 ----------------------------
 

@@ -1,0 +1,107 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements. See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License. You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+Configuration:
+  Properties:
+    Property:
+      - name: "logPattern"
+        value: "[%d{yyyy-MM-dd HH:mm:ss,SSS}{UTC}] %p %m (%c:%L)%n"
+      # Container output: "<container> | <the line it printed>", one line per line printed, with
+      # the line's own level kept inside it. In UTC like the containers' own timestamps, so the
+      # test's lines and the nodes' lines sort together.
+      - name: "containerPattern"
+        value: "[%d{yyyy-MM-dd HH:mm:ss,SSS}{UTC}] %m%n"
+
+  Appenders:
+    Console:
+      - name: STDOUT
+        PatternLayout:
+          pattern: "${logPattern}"
+      - name: CONTAINERS
+        PatternLayout:
+          pattern: "${containerPattern}"
+
+  Loggers:
+    Root:
+      level: "OFF"
+      AppenderRef:
+        - ref: STDOUT
+    Logger:
+      - name: kafka
+        level: DEBUG
+
+      - name: org.apache.kafka
+        level: INFO
+
+      # The test JVM's own clients: the readiness poll rebootstraps every 100 ms until the brokers
+      # listen (two thirds of a report's lines), and every client dumps its config on creation.
+      - name: org.apache.kafka.clients.admin.internals.AdminMetadataManager
+        level: WARN
+      - name: org.apache.kafka.common.config.AbstractConfig
+        level: WARN
+      # Its package moved to utils.internals on trunk; released clients still log from utils.
+      - name: org.apache.kafka.common.utils.AppInfoParser
+        level: WARN
+      - name: org.apache.kafka.common.utils.internals.AppInfoParser
+        level: WARN
+      - name: org.apache.kafka.common.metrics.Metrics
+        level: WARN
+
+      - name: toxiproxy-container
+        level: INFO
+        additivity: false
+        AppenderRef:
+          - ref: CONTAINERS
+
+      - name: kafka-container
+        level: DEBUG
+        additivity: false
+        AppenderRef:
+          - ref: CONTAINERS
+
+      # INFO keeps the test connectors' per-record JSON lines (DEBUG in KafkaConnectContainer) out of
+      # the report: they were 950 MB of a 1.3 GB ConnectDistributedST report. The tests read them
+      # through ConnectWorkers' output listener, not the log.
+      - name: connect-container
+        level: INFO
+        additivity: false
+        AppenderRef:
+          - ref: CONTAINERS
+
+      - name: streams-container
+        level: DEBUG
+        additivity: false
+        AppenderRef:
+          - ref: CONTAINERS
+
+      # INFO keeps the verifiable clients' per-record stdout out of the report (hundreds of MB for
+      # ReplicationST); DEBUG brings it back. stderr is logged at ERROR either way.
+      - name: client-container
+        level: INFO
+        additivity: false
+        AppenderRef:
+          - ref: CONTAINERS
+
+      - name: kdc-container
+        level: DEBUG
+        additivity: false
+        AppenderRef:
+          - ref: CONTAINERS
+
+      # Without this, the root level of OFF swallows DockerClientProviderStrategy's report of
+      # which container-runtime strategies it tried and why each failed, leaving "Could not find
+      # a valid Docker environment" with no explanation.
+      - name: org.testcontainers
+        level: INFO

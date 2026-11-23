@@ -30,6 +30,7 @@ import org.apache.kafka.common.test.JaasUtils;
 import org.apache.kafka.common.test.KafkaClusterTestKit;
 import org.apache.kafka.common.test.TestKitNodes;
 import org.apache.kafka.common.test.api.ClusterConfig;
+import org.apache.kafka.common.test.api.ExecutionMode;
 import org.apache.kafka.common.test.api.Type;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.metadata.BrokerState;
@@ -84,27 +85,40 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
      * without unnecessarily increasing test time (as the condition is checked frequently). The longer timeout is needed to
      * avoid transient failures due to slow or overloaded machines.
      */
-    static void waitForCondition(final java.util.function.Supplier<Boolean> testCondition,
+    public static void waitForCondition(final java.util.function.Supplier<Boolean> testCondition,
                                         final String conditionDetails) throws InterruptedException {
-        var maxWaitMs = 15_000L;
+        waitForCondition(testCondition, conditionDetails, 15_000L);
+    }
+
+    public static void waitForCondition(final java.util.function.Supplier<Boolean> testCondition,
+                                        final String conditionDetails,
+                                        final long maxWaitMs) throws InterruptedException {
         long endTime = System.currentTimeMillis() + maxWaitMs;
+        long backoffMs = 500;
+        final long maxBackoff = 5_000;
+        int failures = 0;
 
         while (System.currentTimeMillis() < endTime) {
             try {
                 if (testCondition.get()) {
                     return;
                 }
+                failures++;
             } catch (Exception e) {
+                failures++;
                 if (System.currentTimeMillis() >= endTime) {
-                    throw new AssertionError(String.format("Assertion failed with an exception after %s ms", maxWaitMs), e);
+                    throw new AssertionError(String.format("Assertion failed with an exception after %s ms (%d failures)", maxWaitMs, failures), e);
                 }
             }
 
-            if (System.currentTimeMillis() < endTime) {
-                TimeUnit.MILLISECONDS.sleep(100);
+            long remainingMs = endTime - System.currentTimeMillis();
+            if (remainingMs > 0) {
+                long sleepMs = Math.min(backoffMs, remainingMs);
+                TimeUnit.MILLISECONDS.sleep(sleepMs);
+                backoffMs = Math.min(backoffMs * 2, maxBackoff);
             }
         }
-        throw new AssertionError("Condition not met: " + conditionDetails);
+        throw new AssertionError("Condition not met: " + conditionDetails + " (failed " + failures + " times)");
     }
 
     public RaftClusterInvocationContext(String baseDisplayName, ClusterConfig clusterConfig, boolean isCombined) {
@@ -217,6 +231,11 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
         @Override
         public Type type() {
             return isCombined ? Type.CO_KRAFT : Type.KRAFT;
+        }
+
+        @Override
+        public ExecutionMode executionMode() {
+            return ExecutionMode.IN_MEMORY;
         }
 
         @Override

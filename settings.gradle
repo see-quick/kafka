@@ -25,7 +25,6 @@ pluginManagement {
 plugins {
     id 'com.gradle.develocity' version '3.19'
     id 'com.gradle.common-custom-user-data-gradle-plugin' version '2.0.2'
-    id 'io.github.ben-manes.versions.settings' version '0.64.0'
 }
 
 def isGithubActions = System.getenv('GITHUB_ACTIONS') != null
@@ -137,7 +136,8 @@ include 'clients',
     'trogdor',
     'test-common:test-common-internal-api',
     'test-common:test-common-util',
-    'test-common:test-common-runtime'
+    'test-common:test-common-runtime',
+    'systemtests'
 
 project(":storage:api").name = "storage-api"
 rootProject.name = 'kafka'
