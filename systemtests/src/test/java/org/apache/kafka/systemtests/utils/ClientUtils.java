@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Future;
 
 import static org.apache.kafka.clients.consumer.ConsumerConfig.AUTO_OFFSET_RESET_CONFIG;
 import static org.apache.kafka.clients.consumer.ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG;
@@ -77,6 +78,29 @@ public final class ClientUtils {
                 producer.send(new ProducerRecord<>(topicName, "key-" + i, "value-" + i));
             }
             producer.flush();
+        }
+    }
+
+    /**
+     * Produces {@code count} records of {@code valueBytes} each with acks=all and returns how long
+     * it took until every one was acknowledged, i.e. replicated to the whole ISR.
+     */
+    public static Duration timeAcksAll(ClusterInstance cluster, String topicName, int count, int valueBytes) throws Exception {
+        var value = "x".repeat(valueBytes);
+        try (Producer<String, String> producer = cluster.producer(Map.of(
+                ACKS_CONFIG, "all",
+                KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName(),
+                VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName()))) {
+            producer.partitionsFor(topicName);
+            long start = System.nanoTime();
+            var futures = new ArrayList<Future<?>>();
+            for (int i = 0; i < count; i++) {
+                futures.add(producer.send(new ProducerRecord<>(topicName, "key-" + i, value)));
+            }
+            for (var future : futures) {
+                future.get();
+            }
+            return Duration.ofNanos(System.nanoTime() - start);
         }
     }
 

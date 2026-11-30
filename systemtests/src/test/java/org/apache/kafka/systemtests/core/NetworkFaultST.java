@@ -26,18 +26,61 @@ import org.apache.kafka.systemtests.utils.ClientUtils;
 
 import org.junit.jupiter.api.Timeout;
 
+import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 /**
- * The container runtime's network faults acting on replication: connections to a leader cut
- * through Toxiproxy, and a leader partitioned from the cluster network.
+ * The container runtime's network faults acting on replication: latency, a bandwidth limit and
+ * cut connections to a leader through Toxiproxy, and a leader partitioned from the cluster network.
  */
 class NetworkFaultST {
     private static final String TOPIC = "network-fault-topic";
     private static final short REPLICATION_FACTOR = 3;
     private static final Map<String, String> TOPIC_CONFIG = Map.of("min.insync.replicas", "2");
     private static final int RECORDS = 100;
+    private static final Duration LATENCY = Duration.ofSeconds(2);
+    private static final long BANDWIDTH_KB_PER_SEC = 100;
+    private static final int LARGE_RECORDS = 20;
+    private static final int LARGE_RECORD_BYTES = 50 * 1024;
+
+    // An acks=all record is acknowledged only once the followers have fetched it from the leader,
+    // and every fetch response from the leader now arrives LATENCY late.
+    @ClusterSystemTest(types = {Type.KRAFT}, brokers = 3, controllers = 1, networkFaults = true)
+    @Timeout(300)
+    void testLatencyToLeaderDelaysAcks(ClusterInstance cluster) throws Exception {
+        cluster.createTopic(TOPIC, 1, REPLICATION_FACTOR, TOPIC_CONFIG);
+        int leader = BrokerFailureUtils.partitionLeader(cluster, TOPIC, 0);
+
+        BrokerFailureUtils.networkFaults(cluster).addLatency(leader, LATENCY);
+        Duration delayed = ClientUtils.timeAcksAll(cluster, TOPIC, 1, 100);
+        assertTrue(delayed.compareTo(LATENCY) >= 0, "acks=all took " + delayed + ", expected at least " + LATENCY);
+
+        BrokerFailureUtils.networkFaults(cluster).clearToxics(leader);
+        Duration normal = ClientUtils.timeAcksAll(cluster, TOPIC, 1, 100);
+        assertTrue(normal.compareTo(LATENCY) < 0, "acks=all took " + normal + " after the latency was removed");
+    }
+
+    // The followers replicate LARGE_RECORDS * LARGE_RECORD_BYTES (1000 KB) at BANDWIDTH_KB_PER_SEC
+    // each, so acks=all needs about 10 s; half of that is asserted to leave room for the toxic's
+    // burst and the record overhead.
+    @ClusterSystemTest(types = {Type.KRAFT}, brokers = 3, controllers = 1, networkFaults = true)
+    @Timeout(300)
+    void testBandwidthLimitOnLeaderSlowsReplication(ClusterInstance cluster) throws Exception {
+        cluster.createTopic(TOPIC, 1, REPLICATION_FACTOR, TOPIC_CONFIG);
+        int leader = BrokerFailureUtils.partitionLeader(cluster, TOPIC, 0);
+        var expected = Duration.ofSeconds(LARGE_RECORDS * LARGE_RECORD_BYTES / 1024 / BANDWIDTH_KB_PER_SEC / 2);
+
+        BrokerFailureUtils.networkFaults(cluster).limitBandwidth(leader, BANDWIDTH_KB_PER_SEC);
+        Duration limited = ClientUtils.timeAcksAll(cluster, TOPIC, LARGE_RECORDS, LARGE_RECORD_BYTES);
+        assertTrue(limited.compareTo(expected) >= 0, "acks=all took " + limited + ", expected at least " + expected);
+
+        BrokerFailureUtils.networkFaults(cluster).clearToxics(leader);
+        Duration normal = ClientUtils.timeAcksAll(cluster, TOPIC, LARGE_RECORDS, LARGE_RECORD_BYTES);
+        assertTrue(normal.compareTo(expected) < 0, "acks=all took " + normal + " after the limit was removed");
+    }
 
     // A short replica.lag.time.max.ms, so the leader drops followers that cannot fetch within seconds.
     @ClusterSystemTest(types = {Type.KRAFT}, brokers = 3, controllers = 1, networkFaults = true,
