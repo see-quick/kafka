@@ -25,6 +25,10 @@ Most importantly, the tests run Kafka from the official Docker image that users 
 only a few sanity checks in `docker/test` cover it, since ducktape does not use the image. With
 this suite, every system test also tests the image.
 
+The image can also be built on other base images, which matters for environments that require
+FIPS-enabled cryptographic providers: the same tests then run on a FIPS host, with a JDK and
+base image configured for FIPS, which shows that Kafka works with those providers.
+
 It also lets tests use Kafka the way users do. Command line tools can drive real operations, so
 gaps between them and the Admin API are caught: while implementing
 [KIP-1066](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/311627566/KIP-1066+Mechanism+to+cordon+brokers+and+log+directories),
@@ -101,22 +105,22 @@ different image than the brokers, which is what cross-version tests need.
 Each node is a real process in its own container, with its own data volume, so tests can exercise
 what a real deployment goes through. The fault injection operations are:
 
-| Fault                         | Operations                                                                                   |
-|-------------------------------|----------------------------------------------------------------------------------------------|
-| Clean stop                    | `shutdownBroker`, `shutdownController` (SIGTERM), then `startBroker`, `startController`      |
-| Hard kill                     | `killBroker`, `killController` (SIGKILL)                                                     |
-| Restart                       | `restartBroker`, `restartNode`, on the same data volume                                      |
-| Configuration change          | `restartBroker(id, overrides)`, `overrideServerProperties`                                   |
-| Listener and security change  | `openListener`, `setInternalListener`, `setInterBrokerListener`, `closeInternalListener`, `setClientSaslMechanisms` |
-| Upgrade to another release    | `replaceBroker(id, image)`, on the same data volume                                          |
-| Data loss                     | `wipeNodeData`                                                                               |
-| Late joining node             | `startWithoutNodes`, then `startBroker` or `startController`                                 |
-| Log directory failure         | `failLogDir`                                                                                 |
-| Network partition             | `isolate`, `reconnect`                                                                       |
-| Network latency               | `addLatency` (Toxiproxy)                                                                     |
-| Bandwidth limit               | `limitBandwidth` (Toxiproxy)                                                                 |
-| Cut connections to a node     | `cutConnections`, `restoreConnections` (Toxiproxy)                                           |
-| Client, Connect and Streams   | clean stop or kill of a client, Connect worker or Streams application container             |
+| Fault                        | Operations                                                                                                          |
+|------------------------------|---------------------------------------------------------------------------------------------------------------------|
+| Clean stop                   | `shutdownBroker`, `shutdownController` (SIGTERM), then `startBroker`, `startController`                             |
+| Hard kill                    | `killBroker`, `killController` (SIGKILL)                                                                            |
+| Restart                      | `restartBroker`, `restartNode`, on the same data volume                                                             |
+| Configuration change         | `restartBroker(id, overrides)`, `overrideServerProperties`                                                          |
+| Listener and security change | `openListener`, `setInternalListener`, `setInterBrokerListener`, `closeInternalListener`, `setClientSaslMechanisms` |
+| Upgrade to another release   | `replaceBroker(id, image)`, on the same data volume                                                                 |
+| Data loss                    | `wipeNodeData`                                                                                                      |
+| Late joining node            | `startWithoutNodes`, then `startBroker` or `startController`                                                        |
+| Log directory failure        | `failLogDir`                                                                                                        |
+| Network partition            | `isolate`, `reconnect`                                                                                              |
+| Network latency              | `addLatency` (Toxiproxy)                                                                                            |
+| Bandwidth limit              | `limitBandwidth` (Toxiproxy)                                                                                        |
+| Cut connections to a node    | `cutConnections`, `restoreConnections` (Toxiproxy)                                                                  |
+| Client, Connect and Streams  | clean stop or kill of a client, Connect worker or Streams application container                                     |
 
 ### Command line tools
 
@@ -141,33 +145,34 @@ choose what is tested, for example:
 
 ### Comparison with ducktape
 
-| Feature                                                   | ducktape                                | This suite                                                       |
-|-----------------------------------------------------------|-----------------------------------------|------------------------------------------------------------------|
-| Language and runner                                       | Python, ducktape                        | Java, JUnit 5                                                    |
-| Runs locally with                                         | ducker nodes (Docker or Podman)         | Docker or Podman                                                 |
-| Kafka under test                                          | the checkout, copied into generic nodes | the official Docker image, released or built from the checkout   |
-| Tests the Docker image users run                          | No                                      | Yes                                                              |
-| Debugging                                                 | logs                                    | logs, and a debugger in the test JVM                             |
-| Same model as `@ClusterTest`                              | No                                      | Yes, a matching annotation, same JUnit extension                 |
-| Run a single test from an IDE                             | No                                      | Yes                                                              |
-| Image or node build before a run                          | ducker node image                       | None with a released image                                       |
-| Nodes started per test                                    | a fixed pool sized for the largest test | exactly the nodes the test declares                              |
-| TLS, SASL and Kerberos KDC set up                         | by each test or service                 | by the runtime, from the declared protocol                       |
-| Breaking API changes caught                               | when the test runs                      | at compile time                                                  |
-| Releases older than 4.0                                   | Yes                                     | Kafka 4.0 and later; older releases possibly in the second phase |
-| Clean stops, hard kills, rolling restarts and upgrades    | Yes                                     | Yes                                                              |
-| Pausing a process                                         | Yes (SIGSTOP)                           | Not yet (pausing the container)                                  |
-| Network partitions                                        | Yes (Trogdor)                           | Yes                                                              |
-| Network latency and bandwidth limits                      | Yes (Trogdor)                           | Yes (Toxiproxy)                                                  |
-| Cutting connections to a node, without a full partition   | No                                      | Yes (Toxiproxy)                                                  |
-| Log directory failures                                    | Yes                                     | Yes                                                              |
-| Unreadable files on a node                                | Yes (Trogdor)                           | No                                                               |
-| SSL, SASL (PLAIN, SCRAM, GSSAPI), ACLs, delegation tokens | Yes                                     | Yes                                                              |
-| Connect and Streams                                       | Yes                                     | Yes                                                              |
-| Command line tools                                        | Yes                                     | Yes                                                              |
-| Other base images and FIPS hosts                          | No                                      | Yes                                                              |
-| JMX metrics from the nodes                                | Yes                                     | Not yet (`kafka-jmx.sh` against the node's JMX port)             |
-| Benchmarks and Trogdor workloads                          | Yes                                     | No                                                               |
+| Feature                                                   | ducktape                                                                                 | This suite                                                                                        |
+|-----------------------------------------------------------|------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------|
+| Language and runner                                       | Python, ducktape                                                                         | Java, JUnit 5                                                                                     |
+| Framework popularity                                      | used mainly by Kafka (~25 GitHub stars)                                                  | JUnit and Testcontainers, widely used in Java projects (~7k and ~9k GitHub stars)                 |
+| Runs locally with                                         | ducker nodes (Docker or Podman)                                                          | Docker or Podman                                                                                  |
+| Kafka under test                                          | the checkout, copied into generic nodes                                                  | the official Docker image, released or built from the checkout                                    |
+| Tests the Docker image users run                          | No                                                                                       | Yes                                                                                               |
+| Debugging                                                 | logs, a Python debugger on the test, and a remote JVM debugger on processes in the nodes | logs, a debugger on the test JVM, and a remote JVM debugger on the nodes                          |
+| Same model as `@ClusterTest`                              | No                                                                                       | Yes, a matching annotation, same JUnit extension                                                  |
+| Run a single test from an IDE                             | No                                                                                       | Yes                                                                                               |
+| Image or node build before a run                          | ducker node image                                                                        | None with a released image                                                                        |
+| Container lifecycle                                       | reuses a pre-started pool of containers across tests, for efficiency                     | creates a fresh set of containers for each test invocation, for isolation                         |
+| TLS, SASL and Kerberos KDC set up                         | by each test or service                                                                  | by the runtime, from the declared protocol                                                        |
+| Breaking API changes caught                               | when the test runs                                                                       | at compile time                                                                                   |
+| Releases older than 4.0                                   | Yes                                                                                      | Kafka 4.0 and later; older releases possibly in the second phase                                  |
+| Clean stops, hard kills, rolling restarts and upgrades    | Yes                                                                                      | Yes                                                                                               |
+| Pausing a process                                         | Yes (SIGSTOP)                                                                            | Not yet (pausing the container)                                                                   |
+| Network partitions                                        | Yes (Trogdor)                                                                            | Yes                                                                                               |
+| Network latency and bandwidth limits                      | Yes (Trogdor)                                                                            | Yes (Toxiproxy)                                                                                   |
+| Cutting connections to a node, without a full partition   | No                                                                                       | Yes (Toxiproxy)                                                                                   |
+| Log directory failures                                    | Yes                                                                                      | Yes                                                                                               |
+| Unreadable files on a node                                | Yes (Trogdor)                                                                            | No                                                                                                |
+| SSL, SASL (PLAIN, SCRAM, GSSAPI), ACLs, delegation tokens | Yes                                                                                      | Yes                                                                                               |
+| Connect and Streams                                       | Yes                                                                                      | Yes                                                                                               |
+| Command line tools                                        | Yes                                                                                      | Yes                                                                                               |
+| Other base images and FIPS hosts                          | No                                                                                       | Yes                                                                                               |
+| JMX metrics from the nodes                                | Yes                                                                                      | Not yet (`kafka-jmx.sh` against the node's JMX port)                                              |
+| Benchmarks and Trogdor workloads                          | Yes                                                                                      | No; a possible follow-up KIP if there is demand, since benchmarks need nodes on separate machines |
 
 ### Diagnostics
 
@@ -202,9 +207,9 @@ file is one container's full output, for example:
 - Tests covering compatibility with **releases older than 4.0**, such as 2.x and 3.x clients,
   **stay in ducktape** until the second phase ports them or Kafka drops compatibility with those
   releases.
-- The release process does not change: ducktape stays the system test run for release candidates.
-  Since the suite can run against any image, it can also verify a release candidate's Docker
-  image, and making it part of the release checks is left to a later proposal.
+- Release candidates are tested with both frameworks during the migration: ducktape for the tests
+  not yet migrated, and this suite for the migrated ones, run against the release candidate's
+  Docker image. Once the migration is complete, this suite alone covers release candidates.
 
 ## Test Plan
 
