@@ -93,7 +93,7 @@ public class ContainerClusterInvocationContext implements TestTemplateInvocation
                 throw throwable;
             },
             (AfterTestExecutionCallback) context -> {
-                if (context.getExecutionException().isPresent()) {
+                if (context.getExecutionException().isPresent() || KEEP_LOGS) {
                     clusterInstance.setLogDir(buildLogDir(context));
                 }
             },
@@ -102,6 +102,13 @@ public class ContainerClusterInvocationContext implements TestTemplateInvocation
             new ClusterParameterResolver(clusterConfig.parameters())
         );
     }
+
+    /**
+     * Writes the container logs of passing tests too, not only of failed ones, e.g. to compare a
+     * flaky test's passing and failing runs.
+     */
+    public static final String KEEP_LOGS_PROPERTY = "kafka.systemtests.keep.logs";
+    private static final boolean KEEP_LOGS = Boolean.getBoolean(KEEP_LOGS_PROPERTY);
 
     private static final String SESSION_TIMESTAMP =
         LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss_SSS"));

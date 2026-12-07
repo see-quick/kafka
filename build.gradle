@@ -1941,6 +1941,10 @@ project(':systemtests') {
     if (project.hasProperty('kafkaSystemTestsDebugNodes')) {
       systemProperty 'kafka.systemtests.debug.nodes', kafkaSystemTestsDebugNodes
     }
+    // Container logs of passing tests too, under build/test-logs/: -PkafkaSystemTestsKeepLogs=true.
+    if (project.hasProperty('kafkaSystemTestsKeepLogs')) {
+      systemProperty 'kafka.systemtests.keep.logs', kafkaSystemTestsKeepLogs
+    }
     ignoreFailures = userIgnoreFailures
 
     maxHeapSize = defaultMaxHeapSize

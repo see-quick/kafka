@@ -92,6 +92,27 @@ set these up themselves. Other options can cover, for example, cross-version run
 images, dynamic KRaft quorums, several log directories per broker, tiered storage and network
 faults.
 
+### Container cluster API
+
+A test gets the same `ClusterInstance` as with `@ClusterTest`, and its methods work the same way,
+except those that need the nodes in the test JVM, such as `brokers()` and `authorizers()`. The
+container implementation, `ContainerClusterInstance`, adds these operations:
+
+| Area                            | Operations                                                                                                              |
+|---------------------------------|-------------------------------------------------------------------------------------------------------------------------|
+| Clean stop and start            | shutdownController, startController (brokers use the existing shutdownBroker, startBroker)                              |
+| Hard kill                       | killBroker, killController                                                                                              |
+| Restart on the same data volume | restartBroker(id), restartNode                                                                                          |
+| Configuration change            | overrideServerProperties, for nodes restarted afterwards                                                                |
+| Listener and security change    | openListener, setInternalListener, setInterBrokerListener, closeInternalListener, setClientSaslMechanisms               |
+| Upgrade to another release      | replaceBroker(id, image)                                                                                                |
+| Data loss                       | wipeNodeData                                                                                                            |
+| Late joining node               | startWithoutNodes                                                                                                       |
+| Log directory failure           | failLogDir, logDirs                                                                                                     |
+| Network faults                  | networkFaults(): isolate, reconnect, addLatency, limitBandwidth, cutConnections, restoreConnections, clearToxics, reset |
+| Clients in other containers     | network, networkBootstrapServers, networkClientConfig, networkClientFiles, networkClientEnv                             |
+| Image and logs                  | image, nodeLogs                                                                                                         |
+
 ### Containers for clients, Connect and Streams
 
 The test's own Admin client, producer and consumer connect from the test JVM. Everything else
@@ -103,24 +124,15 @@ different image than the brokers, which is what cross-version tests need.
 ### Faults, restarts and upgrades
 
 Each node is a real process in its own container, with its own data volume, so tests can exercise
-what a real deployment goes through. The fault injection operations are:
+what a real deployment goes through, using the operations in "Container cluster API":
 
-| Fault                        | Operations                                                                                                          |
-|------------------------------|---------------------------------------------------------------------------------------------------------------------|
-| Clean stop                   | `shutdownBroker`, `shutdownController` (SIGTERM), then `startBroker`, `startController`                             |
-| Hard kill                    | `killBroker`, `killController` (SIGKILL)                                                                            |
-| Restart                      | `restartBroker`, `restartNode`, on the same data volume                                                             |
-| Configuration change         | `restartBroker(id, overrides)`, `overrideServerProperties`                                                          |
-| Listener and security change | `openListener`, `setInternalListener`, `setInterBrokerListener`, `closeInternalListener`, `setClientSaslMechanisms` |
-| Upgrade to another release   | `replaceBroker(id, image)`, on the same data volume                                                                 |
-| Data loss                    | `wipeNodeData`                                                                                                      |
-| Late joining node            | `startWithoutNodes`, then `startBroker` or `startController`                                                        |
-| Log directory failure        | `failLogDir`                                                                                                        |
-| Network partition            | `isolate`, `reconnect`                                                                                              |
-| Network latency              | `addLatency` (Toxiproxy)                                                                                            |
-| Bandwidth limit              | `limitBandwidth` (Toxiproxy)                                                                                        |
-| Cut connections to a node    | `cutConnections`, `restoreConnections` (Toxiproxy)                                                                  |
-| Client, Connect and Streams  | clean stop or kill of a client, Connect worker or Streams application container                                     |
+- Clean stops and hard kills (SIGTERM and SIGKILL).
+- Network partitions, latency, bandwidth limits and cut connections.
+- Log directory failures.
+- Nodes that lose their data, or join after the cluster has started.
+- Rolling restarts with changed configuration, listeners or security protocols.
+- Rolling upgrades to another release over the same data.
+- Clean stops and kills of client, Connect worker and Streams application containers.
 
 ### Command line tools
 
@@ -177,8 +189,9 @@ choose what is tested, for example:
 ### Diagnostics
 
 A failed test keeps the full output of every container it used, under
-`systemtests/build/test-logs/`. These directories are only written for failed tests, and each
-file is one container's full output, for example:
+`systemtests/build/test-logs/`. By default these directories are only written for failed tests;
+an option keeps them for passing tests too, e.g. to compare a flaky test's passing and failing
+runs. Each file is one container's full output, for example:
 
 ```
 2026-10-27_14-06-33_656                            # run (session timestamp)

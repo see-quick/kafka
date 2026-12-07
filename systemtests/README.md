@@ -38,6 +38,7 @@ brokers takes 10-20s to start.
 | `-PkafkaSystemTestsForks=<n>`                   | `systemTest`           | Test JVMs running in parallel, each with its own clusters (default 1). Size it to the container runtime: a cluster is 4 to 7 containers.                                                                                                                                                       |
 | `-PkafkaSystemTestsMemoryProbe=true`            | `systemTest`           | Samples every cluster's containers and the test JVM heap; logs each invocation's peaks and writes them to `build/reports/systemtest-memory/`. For sizing `kafkaSystemTestsForks`; off by default.                                                                                              |
 | `-PkafkaSystemTestsDebugNodes=all`              | `systemTest`           | Lets a remote JVM debugger attach to the nodes: `all` or node ids such as `0,1`. Node N listens on host port 5005 + N; run one test at a time with it.                                                                                                                                         |
+| `-PkafkaSystemTestsKeepLogs=true`               | `systemTest`           | Writes the container logs of passing tests too, not only of failed ones, under `build/test-logs/`. Useful to compare a flaky test's passing and failing runs; off by default.                                                                                                                  |
 | `-PkafkaSystemtestsFips=true`                   | `systemTest`           | Also runs `@Tag("fips")` tests. Needs a FIPS host and a FIPS-capable image.                                                                                                                                                                                                                    |
 | `-PsystemTestImage=<name:tag>`                  | `buildSystemTestImage` | Name of the built image.                                                                                                                                                                                                                                                                       |
 | `-PsystemTestBaseImage=<image>`                 | `buildSystemTestImage` | Base image (distribution and JDK), e.g. another OpenJDK runtime image. Must meet `docker/README.md` "Using a different base image".                                                                                                                                                            |
@@ -193,7 +194,8 @@ Toxiproxy. `networkFaults` is not supported together with GSSAPI yet.
   ERROR, with `client-container` at INFO, so per-record output stays out of the report. Set it to
   DEBUG to see it.
 - On a failure, each node's and companion's full output is written to
-  `build/test-logs/<run>/<class>/<test>/<invocation>/attempt-N/`.
+  `build/test-logs/<run>/<class>/<test>/<invocation>/attempt-N/`; with
+  `-PkafkaSystemTestsKeepLogs=true`, for passing tests too.
 
 ## FIPS
 
