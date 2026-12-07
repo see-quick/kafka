@@ -1936,6 +1936,11 @@ project(':systemtests') {
     if (project.hasProperty('kafkaSystemTestsMemoryProbe')) {
       systemProperty 'kafka.systemtests.memory.probe', kafkaSystemTestsMemoryProbe
     }
+    // Nodes that accept a remote JVM debugger, e.g. -PkafkaSystemTestsDebugNodes=all or =0,1,
+    // on host port 5005 + node id.
+    if (project.hasProperty('kafkaSystemTestsDebugNodes')) {
+      systemProperty 'kafka.systemtests.debug.nodes', kafkaSystemTestsDebugNodes
+    }
     ignoreFailures = userIgnoreFailures
 
     maxHeapSize = defaultMaxHeapSize

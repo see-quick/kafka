@@ -44,6 +44,7 @@ public final class VerifiableClientUtils {
         "enable.idempotence", "true",
         "max.in.flight.requests.per.connection", "5",
         "retries", "1000000");
+    private static final Duration CHECK_PRODUCING_TIMEOUT = Duration.ofSeconds(30);
 
     private VerifiableClientUtils() {
     }
@@ -162,6 +163,19 @@ public final class VerifiableClientUtils {
     public static boolean committedPast(Map<Integer, Long> committed, Map<Integer, Long> lastAckedOffsets) {
         return lastAckedOffsets.entrySet().stream()
             .allMatch(acked -> committed.getOrDefault(acked.getKey(), -1L) > acked.getValue());
+    }
+
+    /** ducktape's check_alive: fails when any of {@code clients} has exited or timed out. */
+    public static void assertAlive(List<KafkaClientToolContainer> clients) {
+        var exited = clients.stream().filter(client -> !client.isRunning()).map(client -> String.join(",", client.getNetworkAliases())).collect(Collectors.toList());
+        assertTrue(exited.isEmpty(), "Clients terminated or timed out: " + exited);
+    }
+
+    /** ducktape's check_producing: waits until {@code producer} has acked more than 5 further records. */
+    public static void assertProducing(KafkaClientToolContainer producer) throws InterruptedException {
+        int acked = producer.ackedValues().size();
+        producer.waitUntil(() -> producer.ackedValues().size() > acked + 5, CHECK_PRODUCING_TIMEOUT,
+            "more than 5 acks after " + acked + ", so it is still producing");
     }
 
     /** Every value the consumer printed, in order; needs the consumer to run with {@code --verbose}. */

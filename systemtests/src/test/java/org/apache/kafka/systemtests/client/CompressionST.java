@@ -25,19 +25,17 @@ import org.apache.kafka.common.test.api.Type;
 import org.apache.kafka.common.test.container.KafkaClientToolContainer;
 import org.apache.kafka.systemtests.KafkaVersions;
 import org.apache.kafka.systemtests.utils.ClientUtils;
+import org.apache.kafka.systemtests.utils.VerifiableClientUtils;
 
 import org.junit.jupiter.api.Timeout;
 
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tests produce/consume for all compression types: snappy, gzip, lz4, zstd, none.
@@ -49,9 +47,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       {@code CompressionTest.test_compressed_topic} (tests/kafkatest/tests/client/compression_test.py):
  *       one broker, a topic of 10 partitions with replication factor 1, five
  *       {@code kafka-verifiable-producer.sh} at 1000 records/s each, one per compression type, and one
- *       {@code kafka-console-consumer.sh}. Consumer first, producers until each has 1000 acks, producers
- *       stopped cleanly, then every acked value must have been consumed, as in ducktape's
- *       ProduceConsumeValidateTest.</li>
+ *       {@code kafka-console-consumer.sh}. Consumer first, producers until each has 1000 acks, then
+ *       ducktape's check_alive and check_producing, producers stopped cleanly, and every acked value
+ *       must have been consumed exactly once, as in ducktape's ProduceConsumeValidateTest.</li>
  * </ul>
  */
 public class CompressionST {
@@ -112,25 +110,28 @@ public class CompressionST {
                 producer.waitUntil(() -> producer.ackedValues().size() >= NUM_MESSAGES, PRODUCE_TIMEOUT,
                     NUM_MESSAGES + " acked records");
             }
+            List<KafkaClientToolContainer> clients = new ArrayList<>(producers);
+            clients.add(consumer);
+            VerifiableClientUtils.assertAlive(clients);
+            for (KafkaClientToolContainer producer : producers) {
+                VerifiableClientUtils.assertProducing(producer);
+            }
             // SIGTERM: the verifiable producer flushes and reports its last acks before exiting.
             producers.forEach(producer -> producer.terminate(Duration.ofSeconds(30)));
 
-            Set<String> acked = new HashSet<>();
+            List<String> acked = new ArrayList<>();
             producers.forEach(producer -> acked.addAll(producer.ackedValues()));
             consumer.waitUntil(() -> consumed(consumer).containsAll(acked), CONSUME_TIMEOUT, "all " + acked.size() + " acked records");
             consumer.terminate(Duration.ofSeconds(10));
 
-            Set<String> missing = new HashSet<>(acked);
-            missing.removeAll(consumed(consumer));
-            assertTrue(acked.size() >= COMPRESSION_TYPES.length * NUM_MESSAGES, "Only " + acked.size() + " records were acked");
-            assertTrue(missing.isEmpty(), missing.size() + " of " + acked.size() + " acked records were never consumed, e.g. "
-                + missing.stream().limit(10).collect(Collectors.toList()));
+            // The producers are idempotent by default since Kafka 3.0, so a duplicate fails the test.
+            VerifiableClientUtils.assertDelivered(acked, consumed(consumer), COMPRESSION_TYPES.length * NUM_MESSAGES - 1, true);
         } finally {
             producers.forEach(KafkaClientToolContainer::close);
         }
     }
 
-    private static Set<String> consumed(KafkaClientToolContainer consumer) {
-        return consumer.stdoutLines().stream().filter(line -> INT_WITH_PREFIX.matcher(line).matches()).collect(Collectors.toSet());
+    private static List<String> consumed(KafkaClientToolContainer consumer) {
+        return consumer.stdoutLines().stream().filter(line -> INT_WITH_PREFIX.matcher(line).matches()).collect(Collectors.toList());
     }
 }

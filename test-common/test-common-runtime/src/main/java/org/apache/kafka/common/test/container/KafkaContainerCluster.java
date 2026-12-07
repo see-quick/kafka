@@ -103,6 +103,14 @@ public class KafkaContainerCluster implements AutoCloseable {
     public static final String IMAGE_PROPERTY = "kafka.systemtests.image";
 
     /**
+     * Nodes whose JVM accepts a remote debugger, {@code all} or a comma-separated list of node
+     * ids. The node runs with {@code KAFKA_DEBUG} (see {@code kafka-run-class.sh}) and its debug
+     * port is published on host port 5005 + node id, so an IDE can attach to a known port; run
+     * one test at a time with it, as parallel forks would bind the same ports.
+     */
+    public static final String DEBUG_NODES_PROPERTY = "kafka.systemtests.debug.nodes";
+
+    /**
      * Log lines at ERROR or above, plus exception headers and their {@code Caused by} chain
      * without the stack frames.
      */
@@ -115,6 +123,7 @@ public class KafkaContainerCluster implements AutoCloseable {
     static final String STARTER_SCRIPT = "/tmp/start_kafka.sh";
     static final int KAFKA_PORT = 9092;
     private static final int CONTROLLER_PORT = 9093;
+    private static final int DEBUG_PORT = 5005;
     static final int INTERNAL_PORT = 9094;
     static final int NETWORK_PORT = 9095;
     static final String CLUSTER_ID = "test-container-cluster-id-01";
@@ -174,6 +183,7 @@ public class KafkaContainerCluster implements AutoCloseable {
     private int volumeGeneration = 0;
     private final Map<Integer, Integer> brokerHostPorts = new HashMap<>();
     private final Map<Integer, Integer> controllerHostPorts = new HashMap<>();
+    private final Map<Integer, Integer> debugHostPorts = new HashMap<>();
     private Path logDir;
     // Logs of companion containers (e.g. Connect workers) that stopped before the test outcome was
     // known, keyed by file name. Written with the node logs if a log dir is set.
@@ -263,6 +273,11 @@ public class KafkaContainerCluster implements AutoCloseable {
         return System.getProperty(IMAGE_PROPERTY, DEFAULT_IMAGE);
     }
 
+    private static boolean debugEnabled(int nodeId) {
+        String nodes = System.getProperty(DEBUG_NODES_PROPERTY, "").trim();
+        return "all".equals(nodes) || Arrays.stream(nodes.split(",")).map(String::trim).anyMatch(String.valueOf(nodeId)::equals);
+    }
+
     @SuppressWarnings("resource")
     private void createContainers() {
         int totalNodes = combined ? Math.max(numBrokers, numControllers) : numBrokers + numControllers;
@@ -316,6 +331,13 @@ public class KafkaContainerCluster implements AutoCloseable {
         }
         if (role.isController()) {
             container.withFixedPort(controllerHostPorts.computeIfAbsent(nodeId, id -> findFreePort()), CONTROLLER_PORT);
+        }
+        if (debugEnabled(nodeId)) {
+            int debugPort = debugHostPorts.computeIfAbsent(nodeId, id -> DEBUG_PORT + id);
+            // address *:<port> so the JVM listens on the container's interface, not only on its loopback.
+            container.withEnv("KAFKA_DEBUG", "y").withEnv("JAVA_DEBUG_PORT", "*:" + DEBUG_PORT);
+            container.withFixedPort(debugPort, DEBUG_PORT);
+            LOG.info("Node {} accepts a remote JVM debugger on localhost:{}", nodeId, debugPort);
         }
 
         String dataVolume = dataVolumes.computeIfAbsent(nodeId,
@@ -429,7 +451,7 @@ public class KafkaContainerCluster implements AutoCloseable {
      * window either fails with "address already in use" or comes up without its forward.
      */
     private void waitForHostPortsFree(int nodeId) {
-        List<Integer> ports = Stream.of(brokerHostPorts.get(nodeId), controllerHostPorts.get(nodeId))
+        List<Integer> ports = Stream.of(brokerHostPorts.get(nodeId), controllerHostPorts.get(nodeId), debugHostPorts.get(nodeId))
             .filter(Objects::nonNull)
             .toList();
         for (int port : ports) {
@@ -1525,6 +1547,7 @@ public class KafkaContainerCluster implements AutoCloseable {
         volumeGeneration++;
         brokerHostPorts.clear();
         controllerHostPorts.clear();
+        debugHostPorts.clear();
         createContainers();
     }
 
